@@ -60,7 +60,77 @@ docker exec -it lx-subsonic-bridge node cli.mjs reset-code   # 生成找回密�
 docker exec -it lx-subsonic-bridge node cli.mjs user          # 查看当前用户名
 ```
 
-### 直接运行 Node
+### Linux（systemd 一键脚本，推荐用于 NAS / 小主机）
+
+```bash
+git clone https://github.com/NoJx98/lx-subsonic-bridge.git
+cd lx-subsonic-bridge
+sudo bash scripts/install-linux.sh
+```
+
+脚本会自动完成：
+
+- 检查 Node.js 版本（缺失时用 NodeSource / dnf / apk 安装 22）
+- 创建系统用户 `lxbridge`
+- 安装到 `/opt/lx-subsonic-bridge`，数据目录 `/opt/lx-subsonic-bridge/sources`
+- 写入并启用 systemd 单元 `lx-subsonic-bridge.service`
+- 检测 firewalld / ufw 并放行端口
+
+可覆盖的变量：
+
+```bash
+sudo INSTALL_DIR=/srv/lxbridge DATA_DIR=/data/lxbridge PORT=4533 RUN_USER=lxbridge \
+  bash scripts/install-linux.sh
+
+# 只看会做什么，不实际执行
+DRY_RUN=1 bash scripts/install-linux.sh
+```
+
+安装后：
+
+```bash
+sudo systemctl status lx-subsonic-bridge
+sudo journalctl -u lx-subsonic-bridge -f
+sudo systemctl restart lx-subsonic-bridge
+```
+
+升级 / 卸载：
+
+```bash
+sudo bash /opt/lx-subsonic-bridge/scripts/update-linux.sh    # 自动备份数据并拉最新代码
+sudo bash /opt/lx-subsonic-bridge/scripts/uninstall-linux.sh          # 保留数据
+sudo bash /opt/lx-subsonic-bridge/scripts/uninstall-linux.sh --purge  # 连数据一起删
+```
+
+### Debian / Ubuntu 安装包（.deb）
+
+```bash
+# 自己构建
+bash scripts/build-deb.sh
+sudo dpkg -i dist/lx-subsonic-bridge_1.1.0_all.deb
+
+sudo systemctl start lx-subsonic-bridge
+```
+
+安装后的路径：
+
+| 项目 | 路径 |
+|---|---|
+| 程序 | `/usr/lib/lx-subsonic-bridge` |
+| 启动器 | `/usr/bin/lx-subsonic-bridge` |
+| 数据/音源 | `/var/lib/lx-subsonic-bridge` |
+| 服务 | `/lib/systemd/system/lx-subsonic-bridge.service` |
+
+改了数据目录或端口可编辑 systemd 单元：
+
+```bash
+sudo systemctl edit lx-subsonic-bridge
+# 在 [Service] 里加 Environment=PORT=4600 之类
+```
+
+卸载：`sudo dpkg -r lx-subsonic-bridge`（数据保留在 `/var/lib/lx-subsonic-bridge`）
+
+### 直接运行 Node（任意系统）
 
 ```bash
 LX_SOURCE_DIR=./sources SUBSONIC_PASSWORD=换成你的密码 PORT=4533 node server.mjs
@@ -71,6 +141,14 @@ LX_SOURCE_DIR=./sources SUBSONIC_PASSWORD=换成你的密码 PORT=4533 node serv
 ```bash
 curl http://127.0.0.1:4533/health
 ```
+
+### 其他平台
+
+| 系统 | 方式 |
+|---|---|
+| Windows | 用 Node 直接运行：`set LX_SOURCE_DIR=.\sources` 后 `node server.mjs`；或用 Docker Desktop |
+| macOS | `brew install node` 后 `node server.mjs`；或用 Docker |
+| 群晖 / 威联通 / 飞牛 | 优先用 Docker Compose；支持 systemd 的型号可用 Linux 脚本 |
 
 ### 目录说明
 
@@ -85,6 +163,11 @@ lx-subsonic-bridge/
 │   ├── debug-ui.mjs / .html 调试台
 │   ├── lx-runtime.mjs      落雪音源脚本运行时
 │   └── search/             平台搜索
+├── scripts/                Linux 部署脚本
+│   ├── install-linux.sh     一键安装（systemd）
+│   ├── update-linux.sh      升级
+│   ├── uninstall-linux.sh   卸载
+│   └── build-deb.sh         构建 .deb
 ├── sources/                ← 音源脚本 + 账号 + ID 映射（务必备份）
 └── test/                   端到端测试
 ```

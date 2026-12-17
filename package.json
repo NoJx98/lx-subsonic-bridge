@@ -1,6 +1,6 @@
 {
   "name": "lx-subsonic-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "把落雪（LX Music）音源脚本桥接成 TrackFerry 可用的 Subsonic 兼容服务",
   "type": "module",
   "private": true,
