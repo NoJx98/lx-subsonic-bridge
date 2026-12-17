@@ -1,0 +1,11 @@
+node_modules
+npm-debug.log*
+docs/*.png
+docs
+test
+sources/*.js
+sources/.lxbridge-*.json
+sources/README.txt
+.git
+.gitignore
+*.log

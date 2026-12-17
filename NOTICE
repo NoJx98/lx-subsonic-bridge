@@ -1,0 +1,24 @@
+lx-subsonic-bridge
+==================
+
+本项目的部分代码（在线平台的搜索实现与加密工具）移植/改编自
+LX Music（lx-music-desktop）：
+
+  https://github.com/lyswhut/lx-music-desktop
+  Copyright (c) lyswhut
+  License: Apache License 2.0
+
+涉及文件：
+- src/search/kw.mjs
+- src/search/kg.mjs
+- src/search/tx.mjs
+- src/search/wy.mjs
+- src/search/mg.mjs
+- src/search/wy-crypto.mjs
+
+另参考了 TrackFerry 的 Subsonic 客户端实现以确认接口兼容性：
+
+  https://github.com/madrays/trackferry
+
+本项目不包含任何落雪音源脚本。用户自行提供的音源脚本由其作者负责，
+使用前请确认你拥有合法授权，并遵守相关平台的服务条款与版权法律。

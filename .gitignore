@@ -1,0 +1,19 @@
+# 依赖
+node_modules
+npm-debug.log*
+
+# 运行数据：账号、歌曲 ID、重置码 —— 绝对不能提交
+sources/.lxbridge-account.json
+sources/.lxbridge-ids.json
+sources/reset-code.json
+sources/.lxbridge-*.json
+
+# 用户自备的落雪音源脚本
+sources/*.js
+sources/*.lua
+sources/*.zip
+
+# 其他
+*.log
+.DS_Store
+.env

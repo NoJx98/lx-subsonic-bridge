@@ -1,0 +1,46 @@
+# LX → Subsonic 桥接服务
+#
+#   docker compose up -d
+#   打开 http://<本机IP>:4533/debug 查看调试台
+#
+services:
+  lx-subsonic-bridge:
+    build: .
+    # 也可以直接用镜像： image: your-registry/lx-subsonic-bridge:1.0.0
+    image: lx-subsonic-bridge:latest
+    container_name: lx-subsonic-bridge
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    environment:
+      PORT: "4533"
+      # 首次启动用这组账号密码建立账号；之后以容器内 /app/sources/.lxbridge-account.json 为准
+      SUBSONIC_USER: "trackferry"
+      SUBSONIC_PASSWORD: "change-me-please"
+      LX_SOURCE_DIR: "/app/sources"
+      # 只启用部分平台（可选）：kw,kg,tx,wy,mg
+      # ENABLED_SOURCES: "kw,kg,tx,wy"
+      MAX_QUALITY: "320k"          # 128k / 320k / flac / flac24bit
+      LOG_LEVEL: "info"            # debug / info / warn / error
+      TZ: "Asia/Shanghai"
+      RESOLVE_TIMEOUT_MS: "3000"   # 单个脚本取链超时
+      DEBUG_UI: "1"                # 调试台 /debug
+    volumes:
+      # 落雪音源 .js 放这里；调试台添加/删除的脚本也写到这
+      # 需要可写：不要加 :ro
+      - ./sources:/app/sources
+    # 安全加固
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4533/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
