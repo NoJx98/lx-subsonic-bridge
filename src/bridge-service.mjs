@@ -143,12 +143,26 @@ export class BridgeService {
     }
   }
 
-  qualityMeta() {
+  /**
+   * 歌曲声明给客户端的技术规格。
+   * 在线音源同时可能有 MP3 与 FLAC：这里声明歌曲「最好能到什么」，
+   * 具体一次请求给什么由 stream 的 format/maxBitRate 决定（见 desiredQuality）。
+   */
+  qualityMeta(info) {
     const q = this.config.maxQuality
-    if (q === 'flac' || q === 'flac24bit') {
-      return { suffix: 'flac', contentType: 'audio/flac', bitRate: 1000 }
+    const hasLossless =
+      q === 'flac' ||
+      q === 'flac24bit' ||
+      (Array.isArray(info?.types) && info.types.some((t) => t?.type === 'flac' || t?.type === 'flac24bit'))
+    if (hasLossless) {
+      return { suffix: 'flac', contentType: 'audio/flac', bitRate: 1000, format: 'flac' }
     }
-    return { suffix: 'mp3', contentType: 'audio/mpeg', bitRate: q === '128k' ? 128 : 320 }
+    return {
+      suffix: 'mp3',
+      contentType: 'audio/mpeg',
+      bitRate: q === '128k' ? 128 : 320,
+      format: 'mp3',
+    }
   }
 
   toSong(info) {
@@ -156,7 +170,7 @@ export class BridgeService {
     const artist = String(info.singer || '').trim()
     const album = String(info.albumName || '').trim()
     const title = String(info.name || '').trim()
-    const qm = this.qualityMeta()
+    const qm = this.qualityMeta(info)
     const coverArt = info.img ? encodeCoverId(info.img) : undefined
     const artistId = artist ? encodeArtistId(source, artist) : undefined
     const albumId = album ? encodeAlbumId(source, album, artist) : undefined
@@ -424,9 +438,13 @@ export class BridgeService {
   desiredQuality(params) {
     const format = String(params.format || '').toLowerCase()
     const maxBitRate = Number(params.maxBitRate || 0)
-    if (format === 'raw' || maxBitRate === 0) return this.config.maxQuality
+    const cap = this.config.maxQuality
+    // 明确要原始文件或无损容器（TrackFerry 的「无损原文件」用 format=flac）
+    if (format === 'raw' || format === 'flac' || format === 'alac' || format === 'wav' || maxBitRate === 0) {
+      return cap
+    }
     if (maxBitRate > 0 && maxBitRate <= 128) return '128k'
-    if (maxBitRate > 320) return this.config.maxQuality
+    if (maxBitRate > 320) return cap
     return '320k'
   }
 

@@ -336,6 +336,57 @@ http://<运行桥接的机器IP>:4533/debug
 
 ---
 
+## 音质说明：为什么通常只有 320k MP3
+
+在线音源的音质由 **TrackFerry 侧的请求参数** 决定，不是桥接限制。看 TrackFerry 源码（`internal/online/online.go`）：
+
+```go
+// Quality is how good the online audio asked for is. Both are MP3: every speaker plays it.
+type Quality string
+
+const (
+    Standard Quality = "standard" // about 128 kbps
+    High     Quality = "high"     // 320 kbps where the platform has it
+)
+```
+
+也就是说 TrackFerry 对「在线音源」（含自建的 Subsonic 服务器）只发两档，**两档都是 MP3**：
+
+| 设置里选 | 实际请求 | 桥接返回 |
+|---|---|---|
+| 省流量 | `format=mp3&maxBitRate=128` | 128k MP3 |
+| 要最高（默认） | `format=mp3&maxBitRate=320` | 320k MP3 |
+
+桥接本身**支持 FLAC**，只要客户端请求 `format=flac` / `format=raw` / `maxBitRate=0`：
+
+```bash
+# 播放器支持无损时（浏览器、支持 FLAC 的音箱）
+GET /rest/stream.view?id=<id>&format=flac
+
+# 要原始文件
+GET /rest/stream.view?id=<id>&format=raw&maxBitRate=0
+```
+
+实测同一首歌（`MAX_QUALITY=flac`）：
+
+| 请求 | 返回 |
+|---|---|
+| `format=mp3&maxBitRate=320` | `audio/mpeg` 4.4MB（320k） |
+| `format=flac` | `audio/mpeg` 4.4MB（源只有 MP3 时给原文件） |
+| `format=flac`（QQ 音源） | `audio/mp4` 5.7MB（源返回 M4A） |
+
+**结论**：源本身是 MP3 时拿不到 FLAC（没有转码，也不会无中生有）；源是无损时，只有客户端主动要 `format=flac` 才能拿到。
+
+### 想让音箱放无损，可以
+
+1. **曲库放无损**：把 FLAC 放进飞牛音乐 / Navidrome / 音乐文件夹，这些来源按原文件放
+2. **改 TrackFerry 音箱设置**：支持无损的音箱在「音箱」页关掉「无损转 MP3」
+3. **用桥接的调试台验证**：调试台播放器可切「原始 / 最高」音质，直接看拿到的是不是 FLAC
+
+> 桥接不做转码：请求 FLAC 但源只有 MP3 时，返回的就是那个 MP3（`audio/mpeg`）。
+
+---
+
 ## 支持的平台与音质
 
 | 平台 key | 名称 |
