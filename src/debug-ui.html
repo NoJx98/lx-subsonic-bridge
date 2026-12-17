@@ -184,6 +184,16 @@
     .verify-detail { color: var(--muted); font-size: 12px; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
     #now-playing { font-weight: 600; overflow-wrap: anywhere; }
     #stream-info { overflow-wrap: anywhere; }
+    .tech-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+    .tech-badge {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px;
+      font-size: 12px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+    }
+    .tech-badge.lossless { color: #7fd6a5; border-color: #2e6047; background: #12261c; }
+    .tech-badge.lossy { color: #9fd6c9; border-color: #2a4b53; background: #143037; }
+    .tech-badge.unknown { color: var(--muted); }
+    .tech-badge b { font-weight: 600; }
+    .song-actions .dl { color: #9fd6c9; }
     .console-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
     .console-row select { flex: 0 0 auto; }
     textarea { width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
@@ -328,7 +338,16 @@
         </select>
         <button type="button" id="btn-stop">停止</button>
       </div>
+      <div class="tech-line" id="tech-line"></div>
       <div class="muted small" id="stream-info">选择一首歌开始播放</div>
+      <div class="console-row" style="margin-top:8px">
+        <button type="button" id="btn-download-current">下载当前曲目</button>
+        <select id="download-format" title="下载格式">
+          <option value="flac">无损优先（FLAC/原文件）</option>
+          <option value="mp3">MP3 320k</option>
+          <option value="mp3-128">MP3 128k</option>
+        </select>
+      </div>
     </section>
 
     <section class="card console-card">
@@ -443,6 +462,7 @@
       sourceTab: 'file',
       pendingFile: null,
       dismissedAlerts: new Set(),
+      currentTech: null,
     }
 
     const $ = (sel, root = document) => root.querySelector(sel)
@@ -884,6 +904,7 @@
           song.artistId ? el('button', { type: 'button', text: '歌手', onclick: () => openArtist(song.artistId) }) : null,
           song.coverArt ? el('button', { type: 'button', text: '封面', onclick: () => showCover(song) }) : null,
           el('button', { type: 'button', text: '歌词', onclick: () => showLyrics(song) }),
+          el('button', { type: 'button', class: 'dl', text: '下载', onclick: () => downloadSong(song) }),
         )
         list.append(el('li', { class: 'song-row' },
           coverNode(song.coverArt, 80, '—'),
@@ -1025,6 +1046,106 @@
       $('#verify-detail').textContent = detail || ''
     }
 
+    // ---------- 实际格式识别 ----------
+    // 读取文件头判断真实格式：FLAC / MP3 / M4A(ALAC 或 AAC) / WAV / OGG
+    function sniffFormat(head) {
+      const b = head
+      const ascii = (from, to) => String.fromCharCode(...b.subarray(from, to))
+      if (b.length >= 4 && ascii(0, 4) === 'fLaC') return { format: 'flac', lossless: true }
+      if (b.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return { format: 'wav', lossless: true }
+      if (b.length >= 12 && ascii(4, 8) === 'ftyp') {
+        const brand = ascii(8, 12).toLowerCase()
+        // alac 的 ftyp 可能是 M4A / mp42，需要看后续 box；先按 m4a 记
+        return { format: brand.startsWith('alac') ? 'alac' : 'm4a', lossless: brand.startsWith('alac') }
+      }
+      if (b.length >= 4 && ascii(0, 4) === 'OggS') return { format: 'ogg', lossless: false }
+      if (b.length >= 2 && (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return { format: 'mp3', lossless: false }
+      if (b.length >= 3 && ascii(0, 3) === 'ID3') return { format: 'mp3', lossless: false }
+      return null
+    }
+
+    // 用 Range 读头部，识别真实格式并估算码率
+    async function detectTech(url, knownTotal = 0, durationSec = 0) {
+      let resp
+      try {
+        resp = await fetch(url, { headers: { Range: 'bytes=0-2047' }, cache: 'no-store' })
+      } catch {
+        return { format: 'unknown', lossless: false, label: '读取失败', kbps: 0 }
+      }
+      const ct = (resp.headers.get('content-type') || '').toLowerCase()
+      const total = knownTotal || Number((resp.headers.get('content-range') || '').split('/').pop() || 0)
+      const head = new Uint8Array(await resp.arrayBuffer().catch(() => new ArrayBuffer(0)))
+      try { await resp.body?.cancel() } catch {}
+      const sniff = sniffFormat(head)
+      const fmt = sniff?.format || (ct.includes('flac') ? 'flac' : ct.includes('mp4') ? 'm4a' : ct.includes('mpeg') ? 'mp3' : 'unknown')
+      const lossless = sniff ? sniff.lossless : /flac|alac|wav|ape|aiff/.test(fmt)
+      const kbps = total && durationSec ? Math.round((total * 8) / durationSec / 1000) : 0
+      const label = lossless
+        ? `${fmt.toUpperCase()} 无损${kbps ? ' · ' + kbps + 'kbps' : ''}`
+        : `${fmt.toUpperCase()} ${kbps ? kbps + 'kbps' : '有损'}`
+      return { format: fmt, lossless, kbps, bytes: total, label, contentType: ct }
+    }
+
+    function renderTech(tech, extra = '') {
+      const box = $('#tech-line')
+      if (!box) return
+      box.replaceChildren()
+      if (!tech) return
+      const cls = tech.format === 'unknown' ? 'unknown' : tech.lossless ? 'lossless' : 'lossy'
+      box.append(el('span', { class: `tech-badge ${cls}` },
+        el('b', { text: tech.lossless ? '无损' : '有损' }),
+        tech.label,
+      ))
+      if (tech.bytes) {
+        box.append(el('span', { class: 'tech-badge' }, (tech.bytes / 1048576).toFixed(1) + ' MB'))
+      }
+      if (extra) box.append(el('span', { class: 'tech-badge unknown', text: extra }))
+    }
+
+    // ---------- 下载 ----------
+    function safeFileName(song, ext) {
+      const clean = (v) => String(v || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim()
+      const parts = [clean(song.artist), clean(song.title)].filter(Boolean)
+      const base = (parts.join(' - ') || 'track').slice(0, 120)
+      return `${base}.${ext}`
+    }
+
+    function downloadUrl(song, mode) {
+      const extra = { id: song.id }
+      if (mode === 'flac') {
+        extra.format = 'flac'
+      } else if (mode === 'mp3-128') {
+        extra.format = 'mp3'
+        extra.maxBitRate = '128'
+      } else {
+        extra.format = 'mp3'
+        extra.maxBitRate = '320'
+      }
+      return restUrl('download', extra)
+    }
+
+    async function downloadSong(song) {
+      if (!song) { toast('没有选中歌曲'); return }
+      const mode = $('#download-format')?.value || 'flac'
+      const url = downloadUrl(song, mode)
+      const btn = $('#btn-download-current')
+      if (btn) { btn.disabled = true; btn.textContent = '准备中…' }
+      try {
+        // 先用 Range 探一下，拿到真实格式再决定文件名后缀
+        const tech = await detectTech(url, Number(song.size) || 0, Number(song.duration) || 0)
+        const ext = tech.format === 'unknown' ? 'mp3' : tech.format
+        const a = el('a', { href: url, download: safeFileName(song, ext) })
+        document.body.append(a)
+        a.click()
+        a.remove()
+        toast(`开始下载：${safeFileName(song, ext)}（${tech.label}）`, 'ok')
+      } catch (err) {
+        toast(`下载失败：${err.message}`, 'error')
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '下载当前曲目' }
+      }
+    }
+
     // 播放前先用 Range 请求核对真实时长，判断是不是整首（避免音箱只放 30 秒试听）
     async function verifyStream(song, url) {
       setVerify('', '校验中…', '正在检查是否整首、字节数是否正常')
@@ -1058,10 +1179,10 @@
       ]
       if (meta && ratio && ratio < 0.6) {
         setVerify('warn', '可能只有片段（短于整首）', lines.join('\n'))
-        return { ok: true, short: true }
+        return { ok: true, short: true, bytes }
       }
       setVerify('ok', '整首可用', lines.join('\n'))
-      return { ok: true }
+      return { ok: true, bytes, short: false }
     }
 
     async function playCurrent() {
@@ -1081,7 +1202,10 @@
       audio.play().catch((err) => {
         if (err && err.name !== 'AbortError') toast(`播放失败：${err.message}`, 'error')
       })
-      $('#stream-info').textContent = `音质 ${state.quality}${check.short ? '（疑似片段）' : ''} · ${url.replace(/t=[^&]+/, 't=***')}`
+      const tech = await detectTech(url, check.bytes || 0, Number(song.duration) || 0)
+      state.currentTech = tech
+      renderTech(tech, check.short ? '疑似片段' : '')
+      $('#stream-info').textContent = `音质 ${state.quality} · ${url.replace(/t=[^&]+/, 't=***')}`
     }
 
     function bindPlayer() {
@@ -1104,8 +1228,13 @@
         $('#stream-info').textContent = `播放出错${code ? '（code ' + code + '）' : ''}`
         toast('音频播放失败，可查看日志或换一个音源', 'error')
       })
-      $('#quality-select').addEventListener('change', (e) => {
+      $('#quality-select').addEventListener('change', async (e) => {
         state.quality = e.target.value
+        if (state.currentSong) {
+          const t = await detectTech(streamUrl(state.currentSong), 0, Number(state.currentSong.duration) || 0)
+          state.currentTech = t
+          renderTech(t, '切换后')
+        }
         if (state.currentSong && !audio.paused) {
           const pos = audio.currentTime
           const wasPlaying = true
@@ -1359,6 +1488,13 @@
       })
       $('#btn-clear-cache').addEventListener('click', clearCache)
       $('#btn-account').addEventListener('click', openAccount)
+      $('#btn-download-current').addEventListener('click', () => {
+        if (!state.currentSong) { toast('先播放一首歌'); return }
+        downloadSong(state.currentSong)
+      })
+      $('#download-format').addEventListener('change', (e) => {
+        toast(`下载格式：${e.target.selectedOptions[0].textContent}`, 'ok')
+      })
       $('#account-close').addEventListener('click', () => $('#account-dialog').close())
       $('#account-dialog').addEventListener('click', (e) => {
         if (e.target === e.currentTarget) e.currentTarget.close()

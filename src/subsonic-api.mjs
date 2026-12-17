@@ -229,6 +229,108 @@ async function fallbackToSameSong(service, source, musicInfo, logger, excludeKey
   return null
 }
 
+/**
+ * 先取直链并确认拿到的是音频（不是 JSON 错误页/试听片段）。
+ * 失败时按 同源重取 → 换平台 兜底。返回 { upstream } 或 null。
+ */
+async function openAudio(service, id, source, musicInfo, desired, req, logger) {
+  const hostOf = (url) => {
+    try {
+      return new URL(url).host
+    } catch {
+      return '?'
+    }
+  }
+  const fetchUpstream = async (target) => {
+    const controller = new AbortController()
+    const host = hostOf(target)
+    const connectTimer = setTimeout(
+      () => controller.abort(new Error(`连接上游超时（${host}）`)),
+      UPSTREAM_CONNECT_MS,
+    )
+    const headers = { 'User-Agent': 'Mozilla/5.0' }
+    if (req?.headers?.range) headers.Range = req.headers.range
+    try {
+      const upstream = await fetch(target, {
+        method: req?.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers,
+        redirect: 'follow',
+        signal: controller.signal,
+      })
+      return upstream
+    } finally {
+      clearTimeout(connectTimer)
+    }
+  }
+  const durationSec = Number(musicInfo?.duration) || parseIntervalSeconds(musicInfo?.interval)
+  const usable = (upstream) => {
+    if (!upstream) return false
+    if (!(upstream.ok || upstream.status === 206)) return false
+    const ct = upstream.headers.get('content-type') || ''
+    if (/json|html|text\//i.test(ct)) return false
+    const total = totalBytesOf(upstream)
+    if (total && looksLikePreview(total, durationSec)) return false
+    return true
+  }
+  const discard = async (upstream) => {
+    try {
+      await upstream?.body?.cancel()
+    } catch {}
+  }
+
+  const triedKeys = new Set()
+  let lastError = ''
+  const attempts = []
+
+  const tryUrl = async (url, label) => {
+    if (!url) return null
+    try {
+      const upstream = await fetchUpstream(url)
+      if (usable(upstream)) return upstream
+      const total = totalBytesOf(upstream)
+      lastError =
+        upstream && total && looksLikePreview(total, durationSec)
+          ? `只拿到试听片段（${(total / 1024 / 1024).toFixed(1)}MB，整首约 ${durationSec}s）`
+          : `上游返回 HTTP ${upstream?.status ?? '?'}`
+      attempts.push(`${label} ${lastError}`)
+      await discard(upstream)
+    } catch (err) {
+      lastError = err.message
+      attempts.push(`${label} ${err.message}`)
+    }
+    return null
+  }
+
+  // 1) 正常取链
+  try {
+    const url = await service.resolveStreamUrl(id, desired)
+    const got = await tryUrl(url, 'origin')
+    if (got) return { upstream: got }
+  } catch (err) {
+    lastError = err.message
+    attempts.push(`origin ${err.message}`)
+  }
+
+  // 2) 同源重取
+  try {
+    service.invalidateStreamUrl(id)
+    const url = await service.resolveStreamUrl(id, desired, { bypassCache: true })
+    const got = await tryUrl(url, 'retry')
+    if (got) return { upstream: got }
+  } catch (err) {
+    attempts.push(`retry ${err.message}`)
+  }
+
+  // 3) 换平台同一首歌
+  const alt = await fallbackToSameSong(service, source, musicInfo, logger, triedKeys)
+  if (alt) {
+    const got = await tryUrl(alt.url, `fallback:${alt.source}`)
+    if (got) return { upstream: got }
+  }
+
+  return { upstream: null, lastError, attempts }
+}
+
 async function proxyAudio(req, res, service, id, desired, logger) {
   let source = ''
   let musicInfo = null
@@ -240,120 +342,17 @@ async function proxyAudio(req, res, service, id, desired, logger) {
     return subsonicFail(res, 0, err.message || '歌曲 ID 无效', 404)
   }
 
-  const hostOf = (url) => {
-    try {
-      return new URL(url).host
-    } catch {
-      return '?'
-    }
-  }
-
-  // 上游 fetch 只负责“连上并拿到响应头”，拿到后立刻解除超时，避免流式响应被中断
-  const fetchUpstream = async (target) => {
-    const controller = new AbortController()
-    const host = hostOf(target)
-    const connectTimer = setTimeout(
-      () => controller.abort(new Error(`连接上游超时（${host}）`)),
-      UPSTREAM_CONNECT_MS,
-    )
-    const headers = { 'User-Agent': 'Mozilla/5.0' }
-    if (req.headers.range) headers.Range = req.headers.range
-    try {
-      const upstream = await fetch(target, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers,
-        redirect: 'follow',
-        signal: controller.signal,
-      })
-      return upstream
-    } finally {
-      clearTimeout(connectTimer)
-    }
-  }
-
-  const durationSec = Number(musicInfo?.duration) || parseIntervalSeconds(musicInfo?.interval)
-  const usable = (upstream) => {
-    if (!upstream) return false
-    if (!(upstream.ok || upstream.status === 206)) return false
-    const ct = upstream.headers.get('content-type') || ''
-    if (/json|html|text\//i.test(ct)) return false
-    // 只有完整响应（200）才按 Content-Length 判断是否试听片段；
-    // 206 是 Range 分片，长度本来就小，用 Content-Range 里的总长度判断
-    const total = totalBytesOf(upstream)
-    if (total && looksLikePreview(total, durationSec)) return false
-    return true
-  }
-
-  const discard = async (upstream) => {
-    try {
-      await upstream?.body?.cancel()
-    } catch {}
-  }
-
-  // 候选顺序：原链接 → 同源重取 → 同源其它音质 → 换平台同一首歌
-  const candidates = []
-  const attempts = []
-  const triedKeys = new Set()
-  const pushUrl = (url, label) => {
-    if (url && !candidates.some((c) => c.url === url)) candidates.push({ url, label })
-  }
-
   const streamStarted = Date.now()
-  try {
-    pushUrl(await service.resolveStreamUrl(id, desired), 'origin')
-  } catch (err) {
-    logger.debug(`[${source}] 首次取链失败：${err.message}`)
-  }
-  candidates.push({ retry: 'same-source', label: 'retry' })
-  candidates.push({ retry: 'same-song', label: 'fallback' })
-
-  let upstream = null
-  let lastError = ''
-  for (const candidate of candidates) {
-    try {
-      if (candidate.retry === 'same-source') {
-        service.invalidateStreamUrl(id)
-        pushUrl(await service.resolveStreamUrl(id, desired, { bypassCache: true }), 'retry')
-        const url = candidates.filter((c) => c.label === 'retry').pop()?.url
-        if (!url) continue
-        upstream = await fetchUpstream(url)
-      } else if (candidate.retry === 'same-song') {
-        const alt = await fallbackToSameSong(service, source, musicInfo, logger, triedKeys)
-        if (!alt) continue
-        upstream = await fetchUpstream(alt.url)
-      } else {
-        upstream = await fetchUpstream(candidate.url)
-      }
-      if (upstream && usable(upstream)) {
-        if (attempts.length) {
-          logger.info(`${source} 播放已恢复：${attempts.join(' → ')} → 成功（${hostOf(upstream.url || '')}）`)
-        }
-        break
-      }
-      const len = totalBytesOf(upstream)
-      lastError =
-        upstream && len && looksLikePreview(len, durationSec)
-          ? `只拿到试听片段（${(len / 1024 / 1024).toFixed(1)}MB，整首约 ${durationSec}s）`
-          : `上游返回 HTTP ${upstream?.status ?? '?'}`
-      attempts.push(`${candidate.label} HTTP ${upstream?.status ?? '?'}（${hostOf(upstream?.url || '')}）`)
-      await discard(upstream)
-      upstream = null
-    } catch (err) {
-      lastError = err.message
-      attempts.push(`${candidate.label} ${err.message}`)
-      await discard(upstream)
-      upstream = null
-    }
-  }
-
-  if (!upstream) {
+  const opened = await openAudio(service, id, source, musicInfo, desired, req, logger)
+  if (!opened.upstream) {
     logger.warn(
-      `前台播放失败 ${source} 《${musicInfo?.name || ''}》 ${Date.now() - streamStarted}ms：${lastError || '没有可用链接'}` +
-        (attempts.length ? `（${attempts.join(' → ')}）` : ''),
+      `前台播放失败 ${source} 《${musicInfo?.name || ''}》 ${Date.now() - streamStarted}ms：${opened.lastError || '没有可用链接'}` +
+        (opened.attempts?.length ? `（${opened.attempts.join(' → ')}）` : ''),
     )
-    return subsonicFail(res, 0, lastError ? `音源取流失败: ${lastError}` : '音源取流失败', 502)
+    return subsonicFail(res, 0, opened.lastError || '音源取流失败', 502)
   }
 
+  const upstream = opened.upstream
   const outHeaders = {
     'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
     'Cache-Control': 'no-store',
@@ -366,7 +365,9 @@ async function proxyAudio(req, res, service, id, desired, logger) {
 
   res.writeHead(upstream.status, outHeaders)
   if (req.method === 'HEAD' || !upstream.body) {
-    await discard(upstream)
+    try {
+      await upstream.body?.cancel()
+    } catch {}
     res.end()
     return
   }
@@ -392,6 +393,74 @@ async function proxyAudio(req, res, service, id, desired, logger) {
   })
   res.on('close', () => {
     clearTimeout(idle)
+    if (!res.writableEnded) {
+      try {
+        nodeStream.destroy()
+      } catch {}
+    }
+  })
+  nodeStream.pipe(res)
+}
+
+/** 下载：先确认拿到音频，再带 Content-Disposition 推给浏览器 */
+async function downloadAudio(req, res, service, id, desired, logger) {
+  let source = ''
+  let musicInfo = null
+  try {
+    const decoded = service.decodeSongId(id)
+    source = decoded.source
+    musicInfo = decoded.musicInfo
+  } catch (err) {
+    return subsonicFail(res, 0, err.message || '歌曲 ID 无效', 404)
+  }
+
+  const opened = await openAudio(service, id, source, musicInfo, desired, req, logger)
+  if (!opened.upstream) {
+    logger.warn(`下载失败 ${source} 《${musicInfo?.name || ''}》：${opened.lastError || '没有可用链接'}`)
+    return subsonicFail(res, 0, opened.lastError || '音源取流失败', 502)
+  }
+
+  const upstream = opened.upstream
+  const ctype = upstream.headers.get('content-type') || 'audio/mpeg'
+  const ext = /flac/.test(ctype)
+    ? 'flac'
+    : /mp4|m4a/.test(ctype)
+      ? 'm4a'
+      : /wav/.test(ctype)
+        ? 'wav'
+        : /ogg/.test(ctype)
+          ? 'ogg'
+          : 'mp3'
+  const clean = (v) => String(v || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim()
+  const base = [clean(musicInfo?.singer), clean(musicInfo?.name)].filter(Boolean).join(' - ') || 'track'
+  const filename = `${base.slice(0, 120)}.${ext}`
+
+  const outHeaders = {
+    'Content-Type': ctype,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'Cache-Control': 'no-store',
+    'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
+  }
+  const contentLength = upstream.headers.get('content-length')
+  const contentRange = upstream.headers.get('content-range')
+  if (contentLength) outHeaders['Content-Length'] = contentLength
+  if (contentRange) outHeaders['Content-Range'] = contentRange
+
+  res.writeHead(upstream.status, outHeaders)
+  if (req.method === 'HEAD' || !upstream.body) {
+    try {
+      await upstream.body?.cancel()
+    } catch {}
+    res.end()
+    return
+  }
+  const nodeStream = Readable.fromWeb(upstream.body)
+  nodeStream.on('error', () => {
+    try {
+      res.destroy()
+    } catch {}
+  })
+  res.on('close', () => {
     if (!res.writableEnded) {
       try {
         nodeStream.destroy()
@@ -565,7 +634,11 @@ export function createHandler({ service, config, logger, startedAt = Date.now() 
 
         case 'download': {
           const id = params.get('id') || ''
-          return await proxyAudio(req, res, service, id, config.maxQuality, logger)
+          const desired = service.desiredQuality({
+            format: params.get('format') || '',
+            maxBitRate: params.get('maxBitRate') || '',
+          })
+          return await downloadAudio(req, res, service, id, desired, logger)
         }
 
         case 'getCoverArt': {
