@@ -33,6 +33,16 @@ LX Music 的自定义音源脚本只负责 `musicUrl`（把已有的歌曲信息
 
 ## 快速开始
 
+> [!IMPORTANT]
+> **推荐用 Docker 部署，不要直接用 `node server.mjs` 裸跑。**
+>
+> 原因是音源脚本在本服务进程内执行 JavaScript，而 `node:vm` **不是安全边界**：
+> 脚本可以通过 `this.constructor.constructor('return process')()` 逃出沙箱，
+> 拿到 `process` 对象和环境变量（包括 `SUBSONIC_PASSWORD`）。
+>
+> 容器能挡住这一层：非 root、只读根文件系统、`cap_drop: ALL`、无法写宿主机。
+> 详见 [SECURITY.md](SECURITY.md#为什么推荐-docker)。
+
 ### Docker（推荐）
 
 ```bash
@@ -60,7 +70,10 @@ docker exec -it lx-subsonic-bridge node cli.mjs reset-code   # 生成找回密�
 docker exec -it lx-subsonic-bridge node cli.mjs user          # 查看当前用户名
 ```
 
-### Linux（systemd 一键脚本，推荐用于 NAS / 小主机）
+### Linux（systemd 一键脚本）
+
+> ⚠️ systemd 部署**没有容器隔离**。如果在意音源脚本的逃逸风险，请优先用上面的 Docker 方式。
+> 详见 [SECURITY.md](SECURITY.md#为什么推荐-docker)。
 
 ```bash
 git clone https://github.com/NoJx98/lx-subsonic-bridge.git
@@ -131,6 +144,8 @@ sudo systemctl edit lx-subsonic-bridge
 卸载：`sudo dpkg -r lx-subsonic-bridge`（数据保留在 `/var/lib/lx-subsonic-bridge`）
 
 ### 直接运行 Node（任意系统）
+
+> ⚠️ 裸跑时音源脚本逃出 `node:vm` 后可拿到你的完整用户权限。仅在信任所有音源脚本时使用。
 
 ```bash
 LX_SOURCE_DIR=./sources SUBSONIC_PASSWORD=换成你的密码 PORT=4533 node server.mjs
