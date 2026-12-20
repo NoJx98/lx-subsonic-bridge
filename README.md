@@ -48,12 +48,22 @@ LX Music 的自定义音源脚本只负责 `musicUrl`（把已有的歌曲信息
 ```bash
 git clone https://github.com/NoJx98/lx-subsonic-bridge.git
 cd lx-subsonic-bridge
-mkdir -p sources          # 落雪音源 .js 放这里
+mkdir -p sources                                  # 落雪音源 .js 放这里
+cp .env.example .env                              # 改里面的 SUBSONIC_PASSWORD
 docker compose up -d
-docker compose logs -f    # 看启动日志
+docker compose logs -f                            # 看启动日志
 ```
 
 打开 `http://<本机IP>:4533/debug` 进入调试台。
+
+**首次启动后建议删除 `.env` 里的 `SUBSONIC_PASSWORD` 再 `docker compose up -d`**：
+账号已写入 `sources/.lxbridge-account.json`，密码不必再留在环境变量里。
+
+数据文件属主需与容器内 `node` 用户（uid 1000）一致：
+
+```bash
+sudo chown -R 1000:1000 sources
+```
 
 镜像特性：
 

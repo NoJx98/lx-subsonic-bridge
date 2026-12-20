@@ -14,15 +14,16 @@ services:
       - "4533:4533"
     environment:
       PORT: "4533"
-      # 首次启动用这组账号密码建立账号；之后以容器内 /app/sources/.lxbridge-account.json 为准
-      SUBSONIC_USER: "trackferry"
-      SUBSONIC_PASSWORD: "change-me-please"
+      # 首次启动用这组账号密码建立账号；之后以容器内 /app/sources/.lxbridge-account.json 为准。
+      # 已经有 .lxbridge-account.json 时可以整段删掉，密码不会泄露到环境变量里。
+      SUBSONIC_USER: "${SUBSONIC_USER:-trackferry}"
+      SUBSONIC_PASSWORD: "${SUBSONIC_PASSWORD:-}"
       LX_SOURCE_DIR: "/app/sources"
       # 只启用部分平台（可选）：kw,kg,tx,wy,mg
       # ENABLED_SOURCES: "kw,kg,tx,wy"
-      MAX_QUALITY: "320k"          # 128k / 320k / flac / flac24bit
+      MAX_QUALITY: "${MAX_QUALITY:-flac}"   # 128k / 320k / flac / flac24bit
       LOG_LEVEL: "info"            # debug / info / warn / error
-      TZ: "Asia/Shanghai"
+      TZ: "${TZ:-Asia/Shanghai}"
       RESOLVE_TIMEOUT_MS: "3000"   # 单个脚本取链超时
       DEBUG_UI: "1"                # 调试台 /debug
     volumes:
