@@ -527,12 +527,12 @@ export class LxRuntime {
     // 同一脚本 + 平台 + 音质，每 3 分钟内只记一条 warn，其余并入失败次数
     if (stat.count === 1 || now - stat.logged > 3 * 60 * 1000) {
       stat.logged = now
-      const suffix = stat.count > 1 ? `（累计 ${stat.count} 次）` : ''
+      const suffix = stat.count > 1 ? ` · 累计 ${stat.count} 次` : ''
       const title = String(musicInfo?.name || '').trim()
       const artist = String(musicInfo?.singer || '').trim()
       const who = [title, artist].filter(Boolean).join(' - ')
       this.logger.warn(
-        `${who ? `取链失败 《${who}》` : '取链失败'} ${source} · ${quality} · 脚本 ${inst.label}：${reason}${suffix}`,
+        `${who ? `取链失败 《${who}》` : '取链失败'} · ${source}·${quality} · ${inst.label} · ${reason}${suffix}`,
       )
     }
     if (this.failureStats.size > 200) {
@@ -711,15 +711,16 @@ export class LxRuntime {
             const title = String(musicInfo?.name || '').trim()
             const artist = String(musicInfo?.singer || '').trim()
             const who = [title, artist].filter(Boolean).join(' - ')
+            const rawVer = String(inst.meta?.version || '').trim()
+            const ver = rawVer ? (rawVer.toLowerCase().startsWith('v') ? ` ${rawVer}` : ` v${rawVer}`) : ''
             // 对冲时可能有多个脚本同时在跑，只有最终采用的那个才记录为「采用」
             const adopted = !settled
             if (adopted) {
               this.lastResolve = { source, script: inst.label, scriptVersion: inst.meta?.version || '', quality, host, cost, at: Date.now() }
             }
             this.logger.info(
-              `${adopted ? '取链成功' : '取链成功（未采用）'} 《${who || '未知曲目'}》 ` +
-                `${source} · ${quality} · 脚本 ${inst.label}${inst.meta?.version ? ' v' + inst.meta.version : ''} ` +
-                `→ ${host}（${cost}ms）`,
+              `${adopted ? '取链成功' : '取链成功（未采用）'} 《${who || '未知曲目'}》` +
+                ` · ${source}·${quality} · ${inst.label}${ver} → ${host}（${cost}ms）`,
             )
             done(null, url)
           },

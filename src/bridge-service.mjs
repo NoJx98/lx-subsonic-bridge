@@ -562,6 +562,13 @@ export class BridgeService {
     }
   }
 
+  /** 歌词状态：有 / 无 / 待查（还没抓过） */
+  lyricStatus(id) {
+    const hit = this.lyricCache.get(`lyr|${id}`)
+    if (!hit) return '查中'
+    return hit.value?.lrc ? '有' : '无'
+  }
+
   async getLyrics(id) {
     const { musicInfo } = this.decodeSongId(id)
     const cacheKey = `lyr|${id}`
@@ -574,7 +581,9 @@ export class BridgeService {
       this.logger.debug(`歌词抓取失败: ${err.message}`)
     }
     if (result.lrc) {
-      this.logger.info(`歌词命中 《${musicInfo?.name || ''} - ${musicInfo?.singer || ''}》 来源 ${result.via}`)
+      const lines = result.lrc.split(/\r?\n/).filter((v) => v.trim()).length
+      const who = [musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ')
+      this.logger.info(`歌词命中 《${who || '未知曲目'}》 · ${result.via} · ${lines} 行`)
     }
     // 有歌词缓存 1 小时，没找到缓存 10 分钟（避免每次都重新搜）
     this.lyricCache.set(cacheKey, {

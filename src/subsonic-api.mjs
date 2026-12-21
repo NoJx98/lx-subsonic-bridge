@@ -150,6 +150,18 @@ function totalBytesOf(upstream) {
   return len > 0 ? len : 0
 }
 
+/** 请求方标识：优先 X-Forwarded-For（反代时），再用直连 IP；附带 Subsonic 的 c 参数 */
+function clientOf(req) {
+  let ip = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '')
+  const xff = req.headers['x-forwarded-for']
+  if (typeof xff === 'string' && xff.split(',')[0].trim()) ip = xff.split(',')[0].trim()
+  let name = ''
+  try {
+    name = new URL(req.url || '/', 'http://x').searchParams.get('c') || ''
+  } catch {}
+  return name ? `${name} @ ${ip || '?'}` : ip || '?'
+}
+
 function parseIntervalSeconds(interval) {
   const m = String(interval || '').match(/^(\d+):(\d{1,2})$/)
   return m ? Number(m[1]) * 60 + Number(m[2]) : 0
@@ -220,7 +232,9 @@ async function fallbackToSameSong(service, source, musicInfo, logger, excludeKey
     try {
       const id = service.encodeSongId(song.source, song)
       const url = await service.resolveStreamUrl(id, '320k')
-      logger.info(`换源播放 ${source} → ${song.source} 《${song.name}》`)
+      logger.info(
+        `换源播放 《${[song.name, song.singer].filter(Boolean).join(' - ')}》 · ${source} → ${song.source} · 同名同主唱`,
+      )
       return { url, id, source: song.source }
     } catch {
       // 换下一个
@@ -371,9 +385,11 @@ async function proxyAudio(req, res, service, id, desired, logger) {
   const streamStarted = Date.now()
   const opened = await openAudio(service, id, source, musicInfo, desired, req, logger)
   if (!opened.upstream) {
+    const failWho = [musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ') || '未知曲目'
     logger.warn(
-      `前台播放失败 ${source} 《${musicInfo?.name || ''}》 ${Date.now() - streamStarted}ms：${opened.lastError || '没有可用链接'}` +
-        (opened.attempts?.length ? `（${opened.attempts.join(' → ')}）` : ''),
+      `播放失败 《${failWho}》 · ${source} · ${Date.now() - streamStarted}ms · ${opened.lastError || '没有可用链接'}` +
+        (opened.attempts?.length ? `（${opened.attempts.join(' → ')}）` : '') +
+        ` · 客户端 ${clientOf(req)}`,
     )
     return subsonicFail(res, 0, opened.lastError || '音源取流失败', 502)
   }
@@ -381,9 +397,15 @@ async function proxyAudio(req, res, service, id, desired, logger) {
   const upstream = opened.upstream
   const whoLabel = [musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ') || '未知曲目'
   const v = opened.via || {}
+  const rawVer = String(v.scriptVersion || '').trim()
+  const ver = rawVer ? (rawVer.toLowerCase().startsWith('v') ? ` ${rawVer}` : ` v${rawVer}`) : ''
+  const stage = v.stage && v.stage !== '正常' ? ` · ${v.stage}` : ''
+  // 歌词状态：缓存里有就直接标，没有则后台补一次（命中会另打「歌词命中」日志）
+  if (!service.lyricCache.has(`lyr|${id}`)) service.getLyrics(id).catch(() => {})
+  const lyricState = service.lyricStatus(id)
   logger.info(
-    `播放 ${whoLabel} · ${source} · 通过 ${v.script || '?'}${v.scriptVersion ? ' v' + v.scriptVersion : ''} ` +
-      `${v.stage ? '[' + v.stage + ']' : ''} · ${v.quality || desired} · ${v.host || '?'} · 总耗时 ${Date.now() - streamStarted}ms`,
+    `播放 《${whoLabel}》 · ${source}·${v.quality || desired} · ${v.script || '?'}${ver} → ${v.host || '?'}${stage}` +
+      ` · ${Date.now() - streamStarted}ms · 歌词 ${lyricState} · 客户端 ${clientOf(req)}`,
   )
   const outHeaders = {
     'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
@@ -448,7 +470,9 @@ async function downloadAudio(req, res, service, id, desired, logger) {
 
   const opened = await openAudio(service, id, source, musicInfo, desired, req, logger)
   if (!opened.upstream) {
-    logger.warn(`下载失败 ${source} 《${musicInfo?.name || ''}》：${opened.lastError || '没有可用链接'}`)
+    logger.warn(
+      `下载失败 《${[musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ') || '未知曲目'}》 · ${source} · ${opened.lastError || '没有可用链接'} · 客户端 ${clientOf(req)}`,
+    )
     return subsonicFail(res, 0, opened.lastError || '音源取流失败', 502)
   }
 

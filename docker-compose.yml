@@ -10,8 +10,10 @@ services:
     image: lx-subsonic-bridge:latest
     container_name: lx-subsonic-bridge
     restart: unless-stopped
-    ports:
-      - "4533:4533"
+    # 用宿主机网络：日志里能记到真实客户端 IP（例如 TrackFerry 所在的 192.168.31.98），
+    # 否则 docker-proxy 转发后只能看到 172.x 网关地址。
+    # 代价是不再需要/不能再写 ports，端口由 PORT 决定。
+    network_mode: host
     environment:
       PORT: "4533"
       # 首次启动用这组账号密码建立账号；之后以容器内 /app/sources/.lxbridge-account.json 为准。

@@ -65,7 +65,7 @@ async function main() {
       } else if (isSubsonic && path !== '/rest/ping.view' && path !== '/rest/getCoverArt.view') {
         // 关键接口（搜索/取流/详情）无论如何记一条，方便定位外部调用方
         const level = res.statusCode >= 500 ? 'warn' : 'info'
-        logger[level](`${path.replace('/rest/', '').replace('.view', '')} ${res.statusCode} ${ms}ms ← ${remote}`)
+        logger[level](`接口 ${path.replace('/rest/', '').replace('.view', '')} · ${res.statusCode} · ${ms}ms ← ${remote}`)
       }
     })
     const pathname = (req.url || '').split('?')[0]
