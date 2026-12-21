@@ -514,7 +514,7 @@ export class LxRuntime {
     }
   }
 
-  reportFailure(inst, source, quality, err, slow) {
+  reportFailure(inst, source, quality, err, slow, musicInfo) {
     const key = `${inst.label}|${source}|${quality}`
     const reason = this.summarizeError(err)
     const now = Date.now()
@@ -528,7 +528,12 @@ export class LxRuntime {
     if (stat.count === 1 || now - stat.logged > 3 * 60 * 1000) {
       stat.logged = now
       const suffix = stat.count > 1 ? `（累计 ${stat.count} 次）` : ''
-      this.logger.warn(`[${inst.label}] ${source} ${quality} 取链失败：${reason}${suffix}`)
+      const title = String(musicInfo?.name || '').trim()
+      const artist = String(musicInfo?.singer || '').trim()
+      const who = [title, artist].filter(Boolean).join(' - ')
+      this.logger.warn(
+        `${who ? `取链失败 《${who}》` : '取链失败'} ${source} · ${quality} · 脚本 ${inst.label}：${reason}${suffix}`,
+      )
     }
     if (this.failureStats.size > 200) {
       for (const [k, v] of this.failureStats) {
@@ -693,15 +698,29 @@ export class LxRuntime {
           if (!settled) launch()
         }, hedgeMs)
         timers.push(timer)
+        const attemptStart = Date.now()
         this.callInstance(inst, source, musicInfo, quality).then(
           (url) => {
             active--
+            const cost = Date.now() - attemptStart
             this.cooldown.delete(`${inst.label}|${source}`)
             let host = '?'
             try {
               host = new URL(url).host
             } catch {}
-            this.logger.debug(`[${inst.label}] ${source} ${quality} 取链成功 → ${host}`)
+            const title = String(musicInfo?.name || '').trim()
+            const artist = String(musicInfo?.singer || '').trim()
+            const who = [title, artist].filter(Boolean).join(' - ')
+            // 对冲时可能有多个脚本同时在跑，只有最终采用的那个才记录为「采用」
+            const adopted = !settled
+            if (adopted) {
+              this.lastResolve = { source, script: inst.label, scriptVersion: inst.meta?.version || '', quality, host, cost, at: Date.now() }
+            }
+            this.logger.info(
+              `${adopted ? '取链成功' : '取链成功（未采用）'} 《${who || '未知曲目'}》 ` +
+                `${source} · ${quality} · 脚本 ${inst.label}${inst.meta?.version ? ' v' + inst.meta.version : ''} ` +
+                `→ ${host}（${cost}ms）`,
+            )
             done(null, url)
           },
           (err) => {
@@ -710,7 +729,7 @@ export class LxRuntime {
             const key = `${inst.label}|${source}`
             const slow = /超时|timeout/i.test(String(err?.message || ''))
             this.cooldown.set(key, Date.now() + (slow ? 60000 : 15000))
-            this.reportFailure(inst, source, quality, err, slow)
+            this.reportFailure(inst, source, quality, err, slow, musicInfo)
             if (!settled) launch()
             check()
           },

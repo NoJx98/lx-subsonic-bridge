@@ -301,11 +301,25 @@ async function openAudio(service, id, source, musicInfo, desired, req, logger) {
     return null
   }
 
+  const who = [musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ')
   // 1) 正常取链
   try {
     const url = await service.resolveStreamUrl(id, desired)
     const got = await tryUrl(url, 'origin')
-    if (got) return { upstream: got }
+    if (got) {
+      const r = service.runtime.lastResolve
+      return {
+        upstream: got,
+        via: {
+          stage: '正常',
+          script: r?.script || '',
+          scriptVersion: r?.scriptVersion || '',
+          host: r?.host || '',
+          quality: r?.quality || desired,
+          cost: r?.cost || 0,
+        },
+      }
+    }
   } catch (err) {
     lastError = err.message
     attempts.push(`origin ${err.message}`)
@@ -316,7 +330,13 @@ async function openAudio(service, id, source, musicInfo, desired, req, logger) {
     service.invalidateStreamUrl(id)
     const url = await service.resolveStreamUrl(id, desired, { bypassCache: true })
     const got = await tryUrl(url, 'retry')
-    if (got) return { upstream: got }
+    if (got) {
+      const r = service.runtime.lastResolve
+      return {
+        upstream: got,
+        via: { stage: '同源重取', script: r?.script || '', host: r?.host || '', quality: r?.quality || desired, cost: r?.cost || 0 },
+      }
+    }
   } catch (err) {
     attempts.push(`retry ${err.message}`)
   }
@@ -325,7 +345,13 @@ async function openAudio(service, id, source, musicInfo, desired, req, logger) {
   const alt = await fallbackToSameSong(service, source, musicInfo, logger, triedKeys)
   if (alt) {
     const got = await tryUrl(alt.url, `fallback:${alt.source}`)
-    if (got) return { upstream: got }
+    if (got) {
+      const r = service.runtime.lastResolve
+      return {
+        upstream: got,
+        via: { stage: `换源（${source} → ${alt.source}）`, script: r?.script || '', host: r?.host || '', quality: r?.quality || desired, cost: r?.cost || 0 },
+      }
+    }
   }
 
   return { upstream: null, lastError, attempts }
@@ -353,6 +379,12 @@ async function proxyAudio(req, res, service, id, desired, logger) {
   }
 
   const upstream = opened.upstream
+  const whoLabel = [musicInfo?.name, musicInfo?.singer].filter(Boolean).join(' - ') || '未知曲目'
+  const v = opened.via || {}
+  logger.info(
+    `播放 ${whoLabel} · ${source} · 通过 ${v.script || '?'}${v.scriptVersion ? ' v' + v.scriptVersion : ''} ` +
+      `${v.stage ? '[' + v.stage + ']' : ''} · ${v.quality || desired} · ${v.host || '?'} · 总耗时 ${Date.now() - streamStarted}ms`,
+  )
   const outHeaders = {
     'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
     'Cache-Control': 'no-store',
