@@ -233,6 +233,36 @@ TrackFerry 对在线歌曲 key 有 **200 字符上限**（`/api/here/audio` 等�
 
 ## 账号、改密码与找回密码
 
+### 歌词（推送到 TrackFerry）
+
+TrackFerry 取在线歌的歌词时会请求 Subsonic 的 `getLyricsBySongId`，桥接现在会真正返回**带时间轴的同步歌词**（`synced: true` + 毫秒级 `start`），不是纯文本。
+
+抓取顺序（拿不到才走下一级）：
+
+| 顺序 | 来源 | 说明 |
+|---|---|---|
+| 1 | 脚本自带歌词地址 | 咪咕的 `lrcUrl` |
+| 2 | 同平台直取 | 网易云 id / QQ songmid / 酷狗 hash |
+| 3 | 网易云搜索 | 先搜歌名+歌手，再取 id 歌词 |
+| 4 | QQ 音乐搜索 | 版权曲库覆盖广，能补上其他平台没有的版本 |
+
+实测覆盖率（两组各 8 首）：**15/16 = 94%**，全部为同步歌词。命中来源会打日志：
+
+```
+[info] 歌词命中 《晴天 - 蓝心羽》 来源 酷狗 hash
+[info] 歌词命中 《晴天 - 周杰伦》 来源 QQ搜索(周杰伦 - 晴天)
+[info] 歌词命中 《后来 (Live) - 刘若英》 来源 mg lrcUrl
+```
+
+歌词有缓存：命中缓存 1 小时，未命中缓存 10 分钟。调试台搜索日志里的 `歌词命中` 可以看到每首歌的来源。
+
+兼容两个 Subsonic 歌词接口：
+
+- `getLyricsBySongId` → `lyricsList.structuredLyrics`（OpenSubsonic 同步歌词，TrackFerry 优先用这个）
+- `getLyrics` → `lyrics {artist, title, value}`（传统 LRC 文本，兜底）
+
+---
+
 ### 解析日志（哪首歌走了哪个脚本）
 
 每次取链和播放都会记录一条结构化日志，包含 **歌名、平台、音质、脚本名与版本、直链域名、耗时**：

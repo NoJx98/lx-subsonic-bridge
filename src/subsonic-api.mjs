@@ -502,6 +502,36 @@ async function downloadAudio(req, res, service, id, desired, logger) {
   nodeStream.pipe(res)
 }
 
+/**
+ * LRC → OpenSubsonic structuredLyrics
+ * 解析 [mm:ss.xx] 行，支持一行多时间戳；顺带识别译文（lang 推断不了，交给客户端）
+ */
+function parseLrc(text) {
+  if (!text) return null
+  const lines = []
+  const timeRe = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
+  for (const raw of String(text).split(/\r?\n/)) {
+    const tags = [...raw.matchAll(timeRe)]
+    if (!tags.length) {
+      const plain = raw.replace(/\[[a-zA-Z]+:[^\]]*\]/g, '').trim()
+      if (plain) lines.push({ start: null, value: plain })
+      continue
+    }
+    const value = raw.replace(timeRe, '').replace(/\[[a-zA-Z]+:[^\]]*\]/g, '').trim()
+    if (!value) continue
+    for (const t of tags) {
+      const min = Number(t[1]) || 0
+      const sec = Number(t[2]) || 0
+      const frac = t[3] ? Number(t[3].padEnd(3, '0')) : 0
+      lines.push({ start: Math.round((min * 60 + sec) * 1000 + frac), value })
+    }
+  }
+  if (!lines.length) return null
+  const synced = lines.some((l) => l.start !== null)
+  lines.sort((a, b) => (a.start ?? 0) - (b.start ?? 0))
+  return { synced, line: lines.map((l) => (l.start === null ? { value: l.value } : { start: l.start, value: l.value })) }
+}
+
 export function createHandler({ service, config, logger, startedAt = Date.now() }) {
   return async function handle(req, res) {
     const url = new URL(req.url || '/', 'http://localhost')
@@ -694,21 +724,34 @@ export function createHandler({ service, config, logger, startedAt = Date.now() 
           const id = params.get('id') || ''
           let structuredLyrics = []
           try {
-            const text = await service.getLyrics(id)
-            if (text) {
-              const lines = text
-                .split(/\r?\n/)
-                .map((v) => v.trim())
-                .filter(Boolean)
-                .map((v) => ({ value: v }))
-              if (lines.length) structuredLyrics = [{ synced: false, line: lines }]
+            const r = await service.getLyrics(id)
+            const parsed = parseLrc(r?.lrc || '')
+            if (parsed) {
+              structuredLyrics = [{ synced: parsed.synced, lang: 'und', line: parsed.line }]
+              logger.debug(`歌词 ${parsed.synced ? '同步' : '纯文本'} ${parsed.line.length} 行 ← ${r.via}`)
             }
-          } catch {}
+          } catch (err) {
+            logger.debug(`歌词接口失败: ${err.message}`)
+          }
           return subsonicOk(res, { lyricsList: { structuredLyrics } })
         }
 
-        case 'getLyrics':
-          return subsonicOk(res, { lyrics: { value: '' } })
+        case 'getLyrics': {
+          const id = params.get('id') || ''
+          let value = ''
+          let artist = ''
+          let title = ''
+          try {
+            const r = await service.getLyrics(id)
+            value = r?.lrc || ''
+            const decoded = service.decodeSongId(id)
+            artist = String(decoded.musicInfo?.singer || '')
+            title = String(decoded.musicInfo?.name || '')
+          } catch {}
+          return subsonicOk(res, {
+            lyrics: { artist, title, value: value || undefined },
+          })
+        }
 
         default:
           return subsonicFail(res, 0, `不支持的 Subsonic 接口: ${method}`, 404)

@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { SearchProvider, SEARCH_IMPLS, SOURCE_ORDER } from './search/index.mjs'
 import { SongStore } from './song-store.mjs'
+import { fetchLyrics } from './lyrics.mjs'
 
 const QUALITY_BEST_TO_WORST = ['flac24bit', 'flac', '320k', '128k']
 
@@ -97,6 +98,7 @@ export class BridgeService {
     this.urlCache = new Map()
     this.urlInflight = new Map()
     this.coverCache = new Map()
+    this.lyricCache = new Map()
     this.songStore = new SongStore({
       file: path.join(config.sourceDir, '.lxbridge-ids.json'),
       logger,
@@ -561,27 +563,30 @@ export class BridgeService {
   }
 
   async getLyrics(id) {
+    const { musicInfo } = this.decodeSongId(id)
+    const cacheKey = `lyr|${id}`
+    const hit = this.lyricCache.get(cacheKey)
+    if (hit && hit.expires > Date.now()) return hit.value
+    let result = { lrc: '', via: '' }
     try {
-      const { musicInfo } = this.decodeSongId(id)
-      const lrcUrl = musicInfo.lrcUrl || musicInfo.mrcUrl
-      if (lrcUrl && /^https?:\/\//i.test(lrcUrl)) {
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), 6000)
-        try {
-          const resp = await fetch(lrcUrl, {
-            headers: { 'User-Agent': 'Mozilla/5.0' },
-            redirect: 'follow',
-            signal: controller.signal,
-          })
-          if (resp.ok) {
-            const text = await resp.text()
-            if (text && text.length < 200000) return text
-          }
-        } finally {
-          clearTimeout(timer)
-        }
+      result = await fetchLyrics(musicInfo, this.logger)
+    } catch (err) {
+      this.logger.debug(`歌词抓取失败: ${err.message}`)
+    }
+    if (result.lrc) {
+      this.logger.info(`歌词命中 《${musicInfo?.name || ''} - ${musicInfo?.singer || ''}》 来源 ${result.via}`)
+    }
+    // 有歌词缓存 1 小时，没找到缓存 10 分钟（避免每次都重新搜）
+    this.lyricCache.set(cacheKey, {
+      value: result,
+      expires: Date.now() + (result.lrc ? 3600_000 : 600_000),
+    })
+    if (this.lyricCache.size > 500) {
+      const now = Date.now()
+      for (const [k, v] of this.lyricCache) {
+        if (v.expires <= now || this.lyricCache.size > 400) this.lyricCache.delete(k)
       }
-    } catch {}
-    return ''
+    }
+    return result
   }
 }
